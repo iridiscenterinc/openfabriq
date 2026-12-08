@@ -1,6 +1,7 @@
 # The openfabriq engine on a server, in Docker. Next to this file, write a .env file:
 #   ANTHROPIC_API_KEY=...         a Claude Console API key, billed per token; or
 #   CLAUDE_CODE_OAUTH_TOKEN=...   from `claude setup-token`, for a server only you use; the key wins
+#                                 neither when the agents all run on OpenCode (see engine's environment)
 #   GITHUB_APP_ID=...             your team's GitHub App, from `openfabriq connect github`;
 #   GITHUB_APP_PRIVATE_KEY=...    its key on one line (base64 or \n escapes). It commits as the
 #                                 app's bot, unless GIT_USER_NAME and GIT_USER_EMAIL name another
@@ -32,9 +33,12 @@ services:
     init: true
     stop_signal: SIGINT
     environment:
-      # One of the two; the entrypoint stops without either.
+      # One of the two for agents on Claude Code; both empty when they all run on OpenCode.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      # Optional: a gateway of yours in front of Claude Code's model, and its key, which replaces both.
+      OPENFABRIQ_CLAUDE_GATEWAY_URL: ${OPENFABRIQ_CLAUDE_GATEWAY_URL:-}
+      OPENFABRIQ_CLAUDE_GATEWAY_KEY: ${OPENFABRIQ_CLAUDE_GATEWAY_KEY:-}
       # A token, or the GitHub App's two variables; the entrypoint stops without either.
       GH_TOKEN: ${GH_TOKEN:-}
       GITHUB_APP_ID: ${GITHUB_APP_ID:-}
@@ -52,6 +56,8 @@ services:
       OPENFABRIQ_MAX_RUNS: ${OPENFABRIQ_MAX_RUNS:-}
       # Optional: how often GitHub is read, in seconds, 60 when empty; 10 or more. A GitHub App allows 5,000 calls an hour.
       OPENFABRIQ_INTERVAL: ${OPENFABRIQ_INTERVAL:-}
+      # Agents on OpenCode: a provider's key, OPENFABRIQ_PROVIDER_<ID>_API_KEY, goes here too, or is
+      # kept in the volume by `docker compose exec engine openfabriq connect provider <id>`.
       # The values of the factories' secrets, if any, go here too, or are kept in the volume by
       # `docker compose exec engine openfabriq secret set`; a variable wins.
     volumes:

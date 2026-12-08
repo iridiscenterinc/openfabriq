@@ -5,9 +5,11 @@ import { expect, it, vi } from "vitest";
 import {
 	claudeLogin,
 	credentialFreeEnv,
+	gatewayProblem,
 	hideSecrets,
 	prepareClaudeAuth,
 } from "../../src/agent/env.js";
+import { readSecrets, writeSecrets } from "../../src/state/secrets.js";
 
 const engine = {
 	PATH: "/usr/bin",
@@ -69,6 +71,74 @@ it("names the credential the runs use, and the token left unused", () => {
 	expect(
 		claudeLogin({ ANTHROPIC_API_KEY: "k", CLAUDE_CODE_OAUTH_TOKEN: "t" }),
 	).toContain("CLAUDE_CODE_OAUTH_TOKEN is not used");
+});
+
+it("sends Claude Code through the operator's gateway: its key replaces the Claude credential, out of every environment", () => {
+	vi.stubEnv("OPENFABRIQ_HOME", mkdtempSync(join(tmpdir(), "openfabriq-")));
+	const agent = { PATH: "/usr/bin" };
+	const gateway = { url: "https://llm.example.com", api_key: "gw-secret" };
+	const claude = prepareClaudeAuth(agent, engine, gateway);
+	const path = join(
+		process.env.OPENFABRIQ_HOME ?? "",
+		"secrets/claude_gateway_key",
+	);
+	vi.unstubAllEnvs();
+	expect(claude).toEqual({
+		env: { PATH: "/usr/bin", ANTHROPIC_BASE_URL: "https://llm.example.com" },
+		apiKeyHelper: `cat '${path}'`,
+	});
+	expect(readFileSync(path, "utf8")).toBe("gw-secret");
+	expect(claudeLogin(engine, gateway)).toBe(
+		"Claude: the gateway https://llm.example.com, with its key",
+	);
+});
+
+it("sends the Claude login to a gateway without a key, and says so", () => {
+	const gateway = { url: "https://llm.example.com" };
+	expect(prepareClaudeAuth({}, engine, gateway).env).toEqual({
+		ANTHROPIC_BASE_URL: "https://llm.example.com",
+		CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-secret",
+	});
+	expect(claudeLogin(engine, gateway)).toBe(
+		"Claude: the subscription of CLAUDE_CODE_OAUTH_TOKEN, through the gateway https://llm.example.com",
+	);
+});
+
+it("refuses a gateway whose URL the agents would read a secret in, or that a credential would reach in clear", () => {
+	for (const gateway of [
+		{ url: "https://u:p@llm.example.com" },
+		{ url: "https://llm.example.com/?token=t" },
+		{ url: "http://10.0.0.5:4000", api_key: "k" },
+		{ url: "http://10.0.0.5:4000" },
+		{ url: "ftp://llm.example.com" },
+	])
+		expect(() => prepareClaudeAuth({}, engine, gateway)).toThrow(/gateway/);
+	expect(
+		gatewayProblem({ url: "http://localhost:4000", api_key: "k" }),
+	).toBeUndefined();
+});
+
+it("reads the gateway from the engine's variables, which win over the file, saved key included", () => {
+	vi.stubEnv("OPENFABRIQ_HOME", mkdtempSync(join(tmpdir(), "openfabriq-")));
+	writeSecrets("claude_gateway", {
+		url: "https://file.example.com",
+		api_key: "f",
+	});
+	expect(readSecrets({}).claude_gateway).toEqual({
+		url: "https://file.example.com",
+		api_key: "f",
+	});
+	expect(
+		readSecrets({ OPENFABRIQ_CLAUDE_GATEWAY_URL: "https://env.example.com" })
+			.claude_gateway,
+	).toEqual({ url: "https://env.example.com" });
+	expect(
+		readSecrets({
+			OPENFABRIQ_CLAUDE_GATEWAY_URL: "https://env.example.com",
+			OPENFABRIQ_CLAUDE_GATEWAY_KEY: "e",
+		}).claude_gateway,
+	).toEqual({ url: "https://env.example.com", api_key: "e" });
+	vi.unstubAllEnvs();
 });
 
 it("hides each secret's value behind its name, the longer value first, and leaves short values", () => {

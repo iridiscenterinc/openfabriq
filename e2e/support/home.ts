@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FactoryFiles } from "@openfabriq/core";
@@ -13,9 +13,12 @@ export function freshHome(): string {
 }
 
 export function writeSecrets(home: string, secrets: unknown) {
-	writeFileSync(join(home, "secrets.json"), JSON.stringify(secrets), {
-		mode: 0o600,
-	});
+	mkdirSync(join(home, "secrets"), { recursive: true, mode: 0o700 });
+	writeFileSync(
+		join(home, "secrets", "engine_secrets.json"),
+		JSON.stringify(secrets),
+		{ mode: 0o600 },
+	);
 }
 
 const git = (cwd: string, ...args: string[]) =>
@@ -32,7 +35,10 @@ const git = (cwd: string, ...args: string[]) =>
 export function applyProject(
 	repository: string,
 	files: FactoryFiles,
-	repoFiles: Record<string, string> = { "README.md": "# app\n" },
+	/** A file's content, or the path a link points to. */
+	repoFiles: Record<string, string | { link: string }> = {
+		"README.md": "# app\n",
+	},
 ): { origin: string } {
 	writeApplied(repository, files);
 	const origin = mkdtempSync(join(tmpdir(), "openfabriq-e2e-origin-"));
@@ -41,7 +47,8 @@ export function applyProject(
 	git(seed, "init", "--quiet", "--initial-branch=main");
 	for (const [path, content] of Object.entries(repoFiles)) {
 		mkdirSync(join(seed, path, ".."), { recursive: true });
-		writeFileSync(join(seed, path), content);
+		if (typeof content === "string") writeFileSync(join(seed, path), content);
+		else symlinkSync(content.link, join(seed, path));
 	}
 	git(seed, "add", ".");
 	git(seed, "commit", "--quiet", "-m", "first commit");

@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import {
+	claudeAnswerProblem,
 	claudeCredential,
 	type DeployDeps,
 	deployCommand,
@@ -298,6 +299,32 @@ it("stops at a failed deployment and keeps the application to fix in Coolify", a
 	});
 });
 
+it("deploys without a Claude credential, for agents all on OpenCode, and says where the provider's key goes", async () => {
+	withApp();
+	const { deps, calls } = coolifyDeps({
+		answers: [COOLIFY, "ctok", "", "acme/web-app", "1", ""],
+		logs: "✓ acme/web-app: factory applied",
+	});
+	const result = await deployCommand("coolify", deps);
+	expect(result.code).toBe(0);
+	expect(
+		printed.some((line) =>
+			line.includes("without a Claude credential, its agents on OpenCode"),
+		),
+	).toBe(true);
+	expect(result.output).toContain(
+		"openfabriq connect provider <id>, in the application's terminal in Coolify",
+	);
+	const bulk = calls.find((c) => c.path.endsWith("/envs/bulk"))?.body as
+		| { data: { key: string }[] }
+		| undefined;
+	expect(bulk?.data.map((v) => v.key)).toEqual([
+		"OPENFABRIQ_REPOSITORIES",
+		"GITHUB_APP_ID",
+		"GITHUB_APP_PRIVATE_KEY",
+	]);
+});
+
 it("creates nothing when the person says no", async () => {
 	withApp();
 	const { deps, calls } = coolifyDeps({
@@ -505,4 +532,10 @@ it("names the application it created when a later step fails", async () => {
 	expect(result.output).toContain(
 		"The application openfabriq (app1) was created: fix it in Coolify, or delete it there before running this command again.",
 	);
+});
+
+it("refuses no Claude credential only when the folder's factory runs agents on Claude Code", () => {
+	expect(claudeAnswerProblem("", true)).toContain("runs agents on Claude Code");
+	expect(claudeAnswerProblem("", false)).toBeUndefined();
+	expect(claudeAnswerProblem("sk-ant-oat01-x", true)).toBeUndefined();
 });

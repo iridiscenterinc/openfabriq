@@ -3,7 +3,9 @@ import { join } from "node:path";
 import {
 	type Agent,
 	type Automation,
+	agentModel,
 	agentNetwork,
+	agentRuntime,
 	type Factory,
 	type Network,
 	setupNetwork,
@@ -141,7 +143,7 @@ export interface AgentLaunch {
 
 /**
  * The agent's work: its harness and output tools, its prompt (kept in prompt.md) and MCP servers,
- * then Claude Code until it stops. Returns how it went, what it proposed, the harness, which
+ * then its runtime until it stops. Returns how it went, what it proposed, the harness, which
  * judges its code after, and the checks of the reviewed commit, for a merge.
  */
 export async function launchAgent(step: AgentLaunch): Promise<{
@@ -231,7 +233,7 @@ export async function launchAgent(step: AgentLaunch): Promise<{
 					now,
 				}).tools;
 				const tools = [verdictTool(round.record), ...commandTools];
-				const plugin = deps.workspace.plugin(
+				const skills = deps.workspace.plugin(
 					join(projectDir(repo), "factory"),
 					reviewer,
 					join(paths.runDir, "review-plugin"),
@@ -244,10 +246,11 @@ export async function launchAgent(step: AgentLaunch): Promise<{
 					),
 				);
 				return deps.launch({
+					runtime: agentRuntime(reviewer, factory, agent),
 					prompt: round.prompt,
 					instructions: withWikiPointer(reviewer, factory, paths.worktree),
 					cwd: paths.worktree,
-					model: reviewer.model ?? factory.model,
+					model: modelOf(agentModel(reviewer, factory, agent), reviewer.name),
 					tools: reviewer.tools,
 					network: reach,
 					onRefused: (sites) => recordRefusals(paths.runDir, "web", sites),
@@ -256,7 +259,7 @@ export async function launchAgent(step: AgentLaunch): Promise<{
 						propose: () => {},
 						review: round.record,
 					},
-					...(plugin ? { plugin } : {}),
+					...(skills ? { skills } : {}),
 					...(mcp ? { mcp } : {}),
 					budgetUsd: round.budgetUsd,
 					timeoutMs: round.timeoutMs,
@@ -302,7 +305,7 @@ export async function launchAgent(step: AgentLaunch): Promise<{
 		...checks.tools,
 		...(step.tools ?? []),
 	]);
-	const plugin = deps.workspace.plugin(
+	const skills = deps.workspace.plugin(
 		join(projectDir(repo), "factory"),
 		agent,
 		join(paths.runDir, "plugin"),
@@ -316,7 +319,6 @@ export async function launchAgent(step: AgentLaunch): Promise<{
 		data: step.data,
 		harness: factoryHarness,
 		mcp: agent.mcp !== undefined,
-		shell: agent.tools.includes("shell"),
 		// Only an agent that can reach a site: its shell, its web tool or the project's commands.
 		...(agent.tools.some(
 			(t) => t === "shell" || t === "web" || t === "commands",
@@ -329,15 +331,16 @@ export async function launchAgent(step: AgentLaunch): Promise<{
 		deps.workspace.mcpServer(paths.clone, command, agentNetwork(factory, {})),
 	);
 	const result = await deps.launch({
+		runtime: agentRuntime(agent, factory),
 		prompt,
 		instructions: withWikiPointer(agent, factory, paths.worktree),
 		cwd: paths.worktree,
-		model: agent.model ?? factory.model,
+		model: modelOf(agentModel(agent, factory), agent.name),
 		tools: agent.tools,
 		network,
 		onRefused: (sites) => recordRefusals(paths.runDir, "web", sites),
 		outputs,
-		...(plugin ? { plugin } : {}),
+		...(skills ? { skills } : {}),
 		...(mcp ? { mcp } : {}),
 		stop: checks.stop,
 		budgetUsd: factory.limits.usd_per_run,
@@ -378,6 +381,15 @@ export async function launchAgent(step: AgentLaunch): Promise<{
 	};
 }
 
+/** The agent's model. validate refuses an agent without one: none here, and the run fails saying why. */
+function modelOf(model: string | undefined, agent: string): string {
+	if (model === undefined)
+		throw new Error(
+			`agent ${agent} has no model for its runtime: name one in its agent.md`,
+		);
+	return model;
+}
+
 /**
  * The reviewer's prompt: the run's subject as data, the change to read, the pull request or push
  * the author proposes (its description is part of what goes out), and the previous findings.
@@ -406,7 +418,6 @@ function reviewPrompt(
 			agentCommands: reviewer.tools.includes("commands"),
 		},
 		mcp: reviewer.mcp !== undefined,
-		shell: reviewer.tools.includes("shell"),
 		...(reviewer.tools.some(
 			(t) => t === "shell" || t === "web" || t === "commands",
 		)

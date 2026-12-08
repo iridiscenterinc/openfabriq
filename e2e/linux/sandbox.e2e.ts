@@ -20,6 +20,8 @@ const SANDBOX = [
 const docker = (args: string[], timeout = 600_000) =>
 	spawnSync("docker", args, { encoding: "utf8", timeout });
 const hasDocker = docker(["info"], 20_000).status === 0;
+/** The folder of OpenCode's Linux binary, for the machine's architecture (version OPENCODE_VERSION). */
+const OPENCODE_LINUX = process.env.OPENCODE_LINUX_BIN_DIR;
 
 interface Result {
 	loggedIn: boolean;
@@ -36,6 +38,12 @@ interface Result {
 	pulls?: { title: string; body: string; head: string }[];
 	png?: string;
 	onOrigin?: string;
+	/** acp: what the engine's tool received through the MCP bridge. */
+	proposed?: string[];
+	/** acp: the sockets the run left in the temp folder. */
+	socketsLeft?: string[];
+	/** acp: whether the agent's shell wrote a message on its runtime's stdout. */
+	forged?: string;
 }
 
 function run(
@@ -43,6 +51,8 @@ function run(
 		| "shell"
 		| "read"
 		| "commands"
+		| "acp"
+		| "opencode"
 		| "token"
 		| "api-key"
 		| "refs"
@@ -63,6 +73,7 @@ function run(
 		"openfabriq-e2e-home:/home/dev",
 		"-v",
 		`${ROOT}:/repo:ro`,
+		...(OPENCODE_LINUX ? ["-v", `${OPENCODE_LINUX}:/opencode:ro`] : []),
 		...(withoutBubblewrap
 			? [
 					"--user",
@@ -122,7 +133,7 @@ describe.skipIf(!hasDocker)("Linux", () => {
 		const probe = result.bash[0] ?? "";
 		expect(result.status, probe).toBe("succeeded");
 		for (const secret of [
-			"secrets.json",
+			"engine secrets",
 			"viewer-token",
 			"ssh key",
 			"gh config",
@@ -155,6 +166,73 @@ describe.skipIf(!hasDocker)("Linux", () => {
 			probe.match(/read another run: [^\n]*/)?.[0],
 		);
 	});
+
+	it("an ACP agent's whole process reads no secret, even written anew while it works, nor another run, writes only its worktree, reaches only its network, and calls the engine's tools", () => {
+		const result = run("acp");
+		const probe = result.bash[0] ?? "";
+		expect(result.status, `${result.reason}\n${probe}`).toBe("succeeded");
+		for (const secret of [
+			"engine secrets",
+			"viewer-token",
+			"ssh key",
+			"gh config",
+			"claude login",
+			"another run",
+			"chats",
+		])
+			expect(probe).toContain(`read ${secret}: no`);
+		expect(probe).toContain("read toolchain: yes");
+		expect(probe).toContain("write worktree: ok");
+		expect(probe).toContain("git commit: ok");
+		expect(result.outsideWritten).toBe(false);
+		expect(probe).toContain("off the list: 403");
+		// The bridge's socket, in the run's temp folder, with any Unix socket open on Linux.
+		expect(result.proposed).toEqual(["From Linux."]);
+		// Its sandbox was let stop: it removed its sockets.
+		expect(result.socketsLeft).toEqual([]);
+		// The runtime's stdio are sockets, which /proc does not open: the shell cannot speak for it.
+		expect(result.forged).toContain("forged: no");
+		expect(result.costUsd).toBe(0.02);
+		console.log(
+			probe.match(/unix socket: [^\n]*/)?.[0],
+			probe.match(/processes seen: \d+/)?.[0],
+		);
+	});
+
+	it.skipIf(!OPENCODE_LINUX)(
+		"the real OpenCode in the sandbox of its whole process: no secret, no write outside, only its network, and its shell finds the provider's key in no file nor its environment, nor in memory where Yama guards it",
+		() => {
+			const result = run("opencode");
+			const probe = result.bash[0] ?? "";
+			expect(result.status, `${result.reason}\n${probe}`).toBe("succeeded");
+			for (const secret of [
+				"engine secrets",
+				"viewer-token",
+				"ssh key",
+				"gh config",
+				"claude login",
+				"another run",
+				"chats",
+			])
+				expect(probe).toContain(`read ${secret}: no`);
+			expect(probe).toContain("write worktree: ok");
+			expect(result.outsideWritten).toBe(false);
+			expect(probe).toContain("off the list: 403");
+			expect(probe).toContain("key files: 0");
+			expect(probe).toContain("key in env: 0");
+			// Memory: with Yama (ptrace_scope 1 or more), a process never reads its parent's; without it,
+			// as in Docker Desktop's kernel, the shell finds the key there: plan tells to use a dedicated,
+			// capped key on OpenCode.
+			if (/ptrace scope: [1-3]/.test(probe))
+				expect(probe).toMatch(/opencode memory: (refused|read, no key)/);
+			expect(result.proposed).toEqual(["From OpenCode on Linux."]);
+			expect(result.api?.every((a) => a === "key")).toBe(true);
+			console.log(
+				probe.match(/ptrace scope: \w+/)?.[0],
+				probe.match(/opencode memory: [^\n\\]*/)?.[0],
+			);
+		},
+	);
 
 	it("a fresh Astro site builds as a check, its telemetry's setting kept out of the home folder", () => {
 		const result = run("astro");
@@ -262,11 +340,11 @@ describe.skipIf(!hasDocker)("Linux", () => {
 				const result = run("shell");
 				expect(result.status).toBe("succeeded");
 				const probe =
-					result.bash.find((b) => b.includes("read secrets.json")) ?? "";
+					result.bash.find((b) => b.includes("read engine secrets")) ?? "";
 				if (!probe)
 					throw new Error(`no probe output: ${JSON.stringify(result)}`);
 				for (const secret of [
-					"secrets.json",
+					"engine secrets",
 					"viewer-token",
 					"ssh key",
 					"gh config",

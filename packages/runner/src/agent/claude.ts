@@ -25,15 +25,21 @@ import { prepareClaudeAuth } from "./env.js";
 import { insideOnly, realPath, webInNetwork } from "./guard.js";
 import { lockedDownOptions } from "./locked-down.js";
 import { claudeMcpTools, unavailableMcp } from "./mcp.js";
-import type {
-	AgentLauncher,
-	AgentResult,
-	AgentRun,
-	EngineTool,
-	Stop,
+import {
+	type AgentLauncher,
+	type AgentResult,
+	type AgentRun,
+	type AgentRuntime,
+	costLimitReason,
+	type EngineTool,
+	refusedRun,
+	type Stop,
+	timeLimitReason,
+	toolResult,
 } from "./port.js";
 import { repoSettings } from "./repo-settings.js";
 import { runTemp, settingsFolder, shellSandbox } from "./sandbox.js";
+import { CLAUDE_CODE_TOOLS } from "./tool-names.js";
 
 /** The engine's tools, served to Claude Code as the openfabriq MCP server: mcp__openfabriq__<tool>. */
 export function claudeTools(tools: EngineTool[]) {
@@ -42,13 +48,9 @@ export function claudeTools(tools: EngineTool[]) {
 		server: createSdkMcpServer({
 			name: "openfabriq",
 			tools: tools.map((t) =>
-				tool(t.name, t.description, t.schema, async (args) => {
-					const answer = await t.run(args);
-					return {
-						content: [{ type: "text" as const, text: answer.text }],
-						...(answer.isError ? { isError: true } : {}),
-					};
-				}),
+				tool(t.name, t.description, t.schema, async (args) =>
+					toolResult(await t.run(args)),
+				),
 			),
 		}),
 		names: tools.map((t) => `${OUTPUT_TOOL_PREFIX}${t.name}`),
@@ -84,15 +86,6 @@ export function claudeHooks(
 	};
 }
 
-const TOOLS: Record<Tool, string[]> = {
-	read: ["Read", "Grep", "Glob"],
-	edit: ["Edit", "Write"],
-	shell: ["Bash"],
-	web: ["WebFetch", "WebSearch"],
-	// The engine's run_command tool, served with the output tools.
-	commands: [],
-};
-
 /**
  * Pre-approved under dontAsk. Read, Grep and Glob are not: pre-approved, they read outside the
  * working directory; without, dontAsk lets them read inside it only.
@@ -105,6 +98,15 @@ const PRE_APPROVED = new Set([
 	"WebSearch",
 ]);
 
+/**
+ * What Claude Code refuses in the agent's shell: it reads only the working directory, and under
+ * dontAsk a command it would ask about is refused. Measured: any `cd`, even into the working
+ * directory, `sed -i`, an argument holding `..` (a JavaScript spread too), and a path through a
+ * variable (`$TMPDIR/x`, even for an exempt folder) are refused.
+ */
+const SHELL_NOTICE =
+	"Your commands run in the working directory, and nobody can answer a permission question during this run: a command Claude Code would ask about is refused. It refuses any `cd`, `sed -i`, and an argument that holds `..` (a JavaScript spread `[...x]` included). Name files from the working directory (`grep x dist/a.html`), change a file with your edit tool, and write `Array.from(x)` instead of `[...x]`. Write a path as it is, never through a variable such as `$TMPDIR` or `$HOME`: Claude Code cannot tell where it leads, and refuses the command even for a folder you may use; `echo $TMPDIR` once gives your temporary folder's real path. A refused command is refused alone, so rewrite it: your shell still works.";
+
 let claudePath: string | undefined;
 export const claudeExecutable = () => {
 	claudePath ??= spawnSync("which", ["claude"], {
@@ -114,19 +116,19 @@ export const claudeExecutable = () => {
 };
 
 export const claudeAgent: AgentLauncher = async (run) => {
+	let auth: ReturnType<typeof prepareClaudeAuth>;
+	try {
+		auth = prepareClaudeAuth(run.env);
+	} catch (error) {
+		return refusedRun(errorText(error));
+	}
+	// What Claude Code gets, credential and gateway included: the repo's env cannot blank them.
 	const repo = repoSettings(
 		run.cwd,
-		run.env,
+		auth.env,
 		run.tools.includes("web") && run.network !== "any",
 	);
-	if (repo.refused)
-		return {
-			status: "failed",
-			reason: repo.refused,
-			costUsd: 0,
-			turns: 0,
-			tokens: { input: 0, output: 0 },
-		};
+	if (repo.refused) return refusedRun(repo.refused);
 	const abort = new AbortController();
 	const timer = setTimeout(() => abort.abort(), run.timeoutMs);
 	let temp: string | undefined;
@@ -135,12 +137,11 @@ export const claudeAgent: AgentLauncher = async (run) => {
 	let caught: Caught | undefined;
 	let reachedModel = false;
 	try {
-		const auth = prepareClaudeAuth(run.env);
 		// The run's own temp folder: Claude Code's default, /tmp/claude-<uid>, is shared by every run and
 		// every Claude Code session of the user (VULN-013).
 		temp = runTemp();
 		mkdirSync(settingsFolder(temp));
-		const plugin = run.plugin ? [realPath(run.plugin)] : [];
+		const plugin = run.skills ? [realPath(run.skills)] : [];
 		try {
 			const options = queryOptions(run, {
 				executable: claudeExecutable(),
@@ -196,6 +197,12 @@ interface Caught {
 	aborted: boolean;
 }
 
+/** Claude Code, by the Agent SDK, with the user's subscription or key. */
+export const claudeCode: AgentRuntime = {
+	id: "claude-code",
+	launch: claudeAgent,
+};
+
 /**
  * What Claude Code is started with for a run. `plugin` is the factory's plugin folder, as a real
  * path; `guard` keeps the file tools inside the worktree; `sandbox` is for an agent with shell.
@@ -217,7 +224,7 @@ export function queryOptions(
 	const sites = networkSites(run.network);
 	// A search sends the agent's words to any site's index: only for an agent that reaches any site.
 	const builtIn = run.tools
-		.flatMap((t) => TOOLS[t])
+		.flatMap((t) => CLAUDE_CODE_TOOLS[t])
 		.filter((t) => t !== "WebSearch" || sites === "any");
 	// WebFetch is not in the shell's sandbox: its permission rules keep it to the agent's sites.
 	const preApproved = builtIn
@@ -235,7 +242,7 @@ export function queryOptions(
 	if (builtIn.includes("Read"))
 		for (const folder of new Set([
 			...plugin,
-			...(run.plugin ? [resolve(run.plugin)] : []),
+			...(run.skills ? [resolve(run.skills)] : []),
 		]))
 			preApproved.push(`Read(/${folder}/**)`);
 	const outputs = claudeTools(run.outputs.tools);
@@ -284,20 +291,22 @@ export function queryOptions(
 				systemPrompt: {
 					type: "preset",
 					preset: "claude_code",
-					append: run.instructions,
+					append: run.tools.includes("shell")
+						? `${run.instructions}\n\n## Shell\n\n${SHELL_NOTICE}`
+						: run.instructions,
 				},
 				model: run.model,
 				// Without Skill, the factory's skills are loaded but the agent cannot open them.
-				tools: run.plugin ? [...builtIn, "Skill"] : builtIn,
+				tools: run.skills ? [...builtIn, "Skill"] : builtIn,
 				allowedTools: [
 					...preApproved,
 					...outputs.names,
 					// Only the tools the agent lists: under dontAsk, its servers' other tools are refused.
 					...(run.mcp ? claudeMcpTools(run.mcp) : []),
 				],
-				...(run.plugin ? { skills: "all" as const } : {}),
+				...(run.skills ? { skills: "all" as const } : {}),
 				mcpServers: { ...run.mcp?.servers, openfabriq: outputs.server },
-				plugins: run.plugin ? [{ type: "local", path: run.plugin }] : [],
+				plugins: run.skills ? [{ type: "local", path: run.skills }] : [],
 			},
 			limits: { maxBudgetUsd: run.budgetUsd, persistSession: false },
 			control: { abortController: given.abort },
@@ -320,7 +329,7 @@ export function agentResult(
 	const { init, result, caught } = ended;
 	let reason = caught
 		? caught.aborted
-			? `stopped after ${Math.round(run.timeoutMs / 60000)} minutes (minutes_per_run)`
+			? timeLimitReason(run.timeoutMs)
 			: errorText(caught.error)
 		: undefined;
 	const usage = Object.values(result?.modelUsage ?? {});
@@ -330,7 +339,7 @@ export function agentResult(
 	if (!reason && result && result.subtype !== "success")
 		reason =
 			result.subtype === "error_max_budget_usd"
-				? `stopped at the cost limit of ${run.budgetUsd} USD (usd_per_run)`
+				? costLimitReason(run.budgetUsd)
 				: `${result.subtype}${result.errors.length ? `: ${result.errors.join("; ")}` : ""}`;
 	return {
 		status: failed ? "failed" : "succeeded",

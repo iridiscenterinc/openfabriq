@@ -10,6 +10,19 @@ import {
 	tokens,
 } from "../../lib/format.js";
 import type { RunRecord } from "../../lib/types.js";
+import { runtimeOf } from "./run-facts.js";
+
+/** Why a cost is marked: the runtime's own estimate, or no known price at all. */
+const COST_BASIS = {
+	estimate: {
+		mark: "est.",
+		title: "The runtime's estimate at the list price, not your provider's bill",
+	},
+	budget: {
+		mark: "budget",
+		title: "The model has no known price: the run counts its whole usd_per_run",
+	},
+};
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
 	return (
@@ -107,6 +120,9 @@ export function Facts({
 			<Fact label="Model">
 				<span className={mono}>{run.model ?? "—"}</span>
 			</Fact>
+			<Fact label="Runtime">
+				<span className={mono}>{runtimeOf(run) ?? "—"}</span>
+			</Fact>
 			<Fact label="Tokens">
 				<span className="tnum">
 					{run.tokens
@@ -160,12 +176,21 @@ export function Figures({ run }: { run: RunRecord }) {
 					className={`${value} text-fg`}
 					{...(run.costUsd === undefined
 						? { title: "Known when the run ends" }
-						: {})}
+						: run.costBasis
+							? { title: COST_BASIS[run.costBasis].title }
+							: {})}
 				>
 					{run.costUsd === undefined ? (
 						<span className="text-fg-3">—</span>
 					) : (
-						money(run.costUsd)
+						<>
+							{money(run.costUsd)}
+							{run.costBasis && (
+								<span className="ml-1 text-xs font-normal text-fg-3">
+									{COST_BASIS[run.costBasis].mark}
+								</span>
+							)}
+						</>
 					)}
 				</dd>
 			</div>

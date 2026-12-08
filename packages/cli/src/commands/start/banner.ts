@@ -1,6 +1,13 @@
-import type { WikiView } from "@openfabriq/runner";
+import {
+	type Factory,
+	modelsOn,
+	providerOf,
+	sentenceList,
+} from "@openfabriq/core";
+import { PROVIDERS, type WikiView } from "@openfabriq/runner";
 import type { StudioAccess } from "@openfabriq/studio";
 import { brand, dim } from "../../ui.js";
+import { runsOnClaudeCode } from "../prerequisites.js";
 
 // What "start" says when it starts: the studio's address and what the engine watches, as a block
 // in a terminal or as log lines in a pipe, and the hints it logs once.
@@ -10,7 +17,10 @@ export interface StartFacts {
 	address: string;
 	watching: string[];
 	everySeconds: number;
-	claude: string;
+	/** How the agents on Claude Code reach Claude: none when no work runs on it. */
+	claude?: string;
+	/** The providers of the agents on OpenCode: none when no work runs on it. */
+	opencode?: string;
 	/** Where and how to sign in, when the studio has a password or GitHub: "<address> with GitHub". */
 	signIn?: string;
 }
@@ -24,6 +34,41 @@ export function signInAddress(access: StudioAccess, port: number) {
 	return how
 		? `${access.url?.origin ?? `http://127.0.0.1:${port}`} with ${how}`
 		: undefined;
+}
+
+/**
+ * What each runtime the watched factories use runs on, `claude` saying how Claude Code reaches Claude.
+ * A runtime that only some of the factories use names them.
+ */
+export function runtimeFacts(
+	projects: { repository: string; factory: Factory | undefined }[],
+	claude: string,
+): Pick<StartFacts, "claude" | "opencode"> {
+	const only = (repositories: string[]) =>
+		repositories.length < projects.length
+			? `, for ${repositories.join(", ")}`
+			: "";
+	const onClaude = projects
+		.filter((p) => runsOnClaudeCode(p.factory))
+		.map((p) => p.repository);
+	const providers = new Set<string>();
+	const onOpenCode: string[] = [];
+	for (const { repository, factory } of projects) {
+		const models = factory ? modelsOn(factory, "opencode") : [];
+		if (models.length) onOpenCode.push(repository);
+		for (const model of models) providers.add(providerOf(model));
+	}
+	const names = [...providers]
+		.sort()
+		.map((id) => PROVIDERS[id]?.name ?? `the endpoint ${id}`);
+	return {
+		...(onClaude.length ? { claude: `${claude}${only(onClaude)}` } : {}),
+		...(onOpenCode.length
+			? {
+					opencode: `on ${sentenceList(names)}${only(onOpenCode)}`,
+				}
+			: {}),
+	};
 }
 
 /** The hint under the studio's address. */
@@ -64,7 +109,10 @@ export function startBlock(facts: StartFacts, width = 80): string[] {
 			"Watching",
 			watching.length <= room ? [watching] : [...facts.watching, every],
 		),
-		...row("Claude", wrapWords(facts.claude.replace(/^Claude: /, ""), room)),
+		...(facts.claude
+			? row("Claude", wrapWords(facts.claude.replace(/^Claude: /, ""), room))
+			: []),
+		...(facts.opencode ? row("OpenCode", wrapWords(facts.opencode, room)) : []),
 	];
 }
 
@@ -92,7 +140,8 @@ export function announce(facts: StartFacts) {
 export function plainStartLines(facts: StartFacts): string[] {
 	return [
 		`watching ${facts.watching.join(", ")} every ${facts.everySeconds} s`,
-		facts.claude,
+		...(facts.claude ? [facts.claude] : []),
+		...(facts.opencode ? [`OpenCode: ${facts.opencode}`] : []),
 		`studio on ${facts.address}`,
 		...(facts.signIn ? [`studio: sign in at ${facts.signIn}`] : []),
 	];

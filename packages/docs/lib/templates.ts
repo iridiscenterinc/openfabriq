@@ -229,6 +229,12 @@ const CATALOG: Record<
 		writes: "The plan's PR, ticket issues, reviewed PRs, sync PRs",
 		startsMidLeft: true,
 	},
+	"28-mixed-models": {
+		category: "start",
+		does: "Three providers on two runtimes: Mistral triages through OpenCode, Claude Code writes the change, an OpenAI model reads it before the pull request opens.",
+		startsOn: ["issue.opened", "issue.labeled", "pull_request.commented"],
+		writes: "Labels, pull request, commits, comment",
+	},
 };
 
 export interface Template {

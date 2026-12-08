@@ -4,7 +4,6 @@ import {
 	existsSync,
 	lstatSync,
 	mkdirSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	realpathSync,
@@ -135,18 +134,20 @@ export function otherSessions(
 /**
  * A run's own temp folder, for Claude Code's files and sockets and the shell's TMPDIR under it: its
  * real path, which the sandbox compares. Claude Code puts that TMPDIR there only while the path is
- * short enough for a Unix socket (claudeTempFits), else in the shared /tmp/claude-<uid>. On Linux
- * the shell may open Unix sockets (shellSandbox): the runs' folders sit in /tmp/of-<uid in base 36>,
- * which a shell can neither list nor change (mode 0300, read-only in its sandbox), under names it
- * cannot guess (64 random bits), so no run reaches another's sockets, its browser's daemon.
+ * short enough for a Unix socket (claudeTempFits), else in the shared /tmp/claude-<uid>. The runs'
+ * folders sit in of-<uid in base 36>, which a shell can neither list nor change (mode 0300,
+ * read-only in its sandbox), under names it cannot guess (64 random bits): no run reaches another's
+ * files (an OpenCode run's settings, its conversation) nor, on Linux, where the shell may open Unix
+ * sockets (shellSandbox), its sockets. In /tmp on Linux, short enough for Claude Code; in the
+ * user's temp folder elsewhere, too long for it, as before.
  */
 export function runTemp(
 	platform = process.platform,
 	uid = process.getuid?.() ?? 0,
-	parent = `/tmp/of-${uid.toString(36)}`,
+	parent = platform === "linux"
+		? `/tmp/of-${uid.toString(36)}`
+		: join(realpathSync(tmpdir()), `of-${uid.toString(36)}`),
 ): string {
-	if (platform !== "linux")
-		return mkdtempSync(join(realpathSync(tmpdir()), "openfabriq-agent-"));
 	mkdirSync(parent, { recursive: true, mode: 0o300 });
 	// /tmp is everyone's: a link or another user's folder planted there is refused.
 	const planted = lstatSync(parent);
@@ -155,7 +156,7 @@ export function runTemp(
 	chmodSync(parent, 0o300);
 	const dir = join(parent, randomBytes(8).toString("base64url"));
 	// Too long, every run's shell would share /tmp/claude-<uid>, where it may open sockets.
-	if (!claudeTempFits(dir, uid))
+	if (platform === "linux" && !claudeTempFits(dir, uid))
 		throw new Error(
 			`${dir} is too long for Claude Code to keep the shell's temp folder in it: set a shorter TMPDIR for the engine`,
 		);
@@ -221,6 +222,19 @@ export function homeSockets(
 	return found;
 }
 
+/** A path of the sandbox's rules with `~` as the machine's home, which no helper's HOME may change. */
+export const homePath = (p: string) =>
+	p === "~" ? homedir() : p.startsWith("~/") ? join(homedir(), p.slice(2)) : p;
+
+/** A folder's entries as paths, listed by `list`: none when it cannot be read. */
+const entriesOf = (list: (dir: string) => string[]) => (dir: string) => {
+	try {
+		return list(dir).map((name) => join(dir, name));
+	} catch {
+		return [];
+	}
+};
+
 /**
  * The worktrees of the other runs, of every project of the engine: a run's commands read the
  * engine's folder, and on Linux open any Unix socket, so another run's sockets would be in reach.
@@ -230,13 +244,7 @@ export function otherWorktrees(
 	projects = join(home(), "projects"),
 	list = (dir: string): string[] => readdirSync(dir),
 ): string[] {
-	const entries = (dir: string) => {
-		try {
-			return list(dir).map((name) => join(dir, name));
-		} catch {
-			return [];
-		}
-	};
+	const entries = entriesOf(list);
 	return entries(projects)
 		.flatMap(entries)
 		.flatMap((repo) => entries(join(repo, "worktrees")))
@@ -290,6 +298,34 @@ export function machineSockets(
 	];
 }
 
+/** A linked worktree's own folder in the clone's .git/worktrees, or undefined for another folder. */
+function worktreeAdmin(cwd: string): string | undefined {
+	try {
+		const gitdir = readFileSync(join(cwd, ".git"), "utf8").match(
+			/^gitdir: (.+)$/m,
+		)?.[1];
+		return gitdir ? resolve(gitdir.trim()) : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** The git folder a linked worktree shares with the engine's clone, or undefined for another folder. */
+export function sharedGit(cwd: string): string | undefined {
+	const admin = worktreeAdmin(cwd);
+	return admin ? resolve(admin, "..", "..") : undefined;
+}
+
+/**
+ * What git writes for a detached worktree: the objects it shares, and its own folder (HEAD, index).
+ * The other runs' folders sit beside it: a run that wrote their HEAD or index would push its code
+ * under their name.
+ */
+export function worktreeGitWrites(cwd: string): string[] {
+	const admin = worktreeAdmin(cwd);
+	return admin ? [join(admin, "..", "..", "objects"), admin] : [];
+}
+
 /**
  * What of the clone a run's worktree shares with the other runs, read from the worktree's .git
  * file the engine just wrote: Claude Code lets the shell write that .git. Another run's agent would
@@ -297,16 +333,8 @@ export function machineSockets(
  * (`remote.origin.uploadpack` on a fetch, a filter on a status), while that agent still works.
  */
 export function sharedRefs(cwd: string): string[] {
-	let gitdir: string | undefined;
-	try {
-		gitdir = readFileSync(join(cwd, ".git"), "utf8").match(
-			/^gitdir: (.+)$/m,
-		)?.[1];
-	} catch {
-		return [];
-	}
-	if (!gitdir) return [];
-	const common = resolve(gitdir.trim(), "..", "..");
+	const common = sharedGit(cwd);
+	if (!common) return [];
 	// Only what exists: on Linux the sandbox mounts something on each denied path.
 	return [
 		join(common, "refs/remotes"),
@@ -334,9 +362,7 @@ export function shellSandbox(
 		: null,
 ): SandboxSettings {
 	const denyRead = [...secretPaths(secrets), ...others, ...(sockets ?? [])];
-	const denied = new Set(
-		denyRead.map((p) => (p.startsWith("~/") ? join(homedir(), p.slice(2)) : p)),
-	);
+	const denied = new Set(denyRead.map((p) => homePath(p)));
 	return {
 		enabled: true,
 		// A run whose sandbox cannot start fails: it never runs unsandboxed.
@@ -370,4 +396,185 @@ export function shellSandbox(
 			...(sockets ? { allowAllUnixSockets: true } : {}),
 		},
 	};
+}
+
+/**
+ * What of the engine's projects an agent's whole process does not see: all of it but its project's
+ * clone, which its worktree's git reads, and its worktree. The runs' records, the chat's
+ * conversations, the journals and the other worktrees are other subjects' work. Disjoint: on Linux
+ * the sandbox mounts something on each, and one inside another would not mount.
+ * shortcut: listed when the run starts, so a worktree made after it, of another run of the project,
+ * is not hidden, nor a file of the project the engine rewrites by a rename (its queue, its cursors);
+ * mount over the folder when that matters.
+ */
+export function otherRuns(
+	cwd: string,
+	projects = join(home(), "projects"),
+	list = (dir: string): string[] => readdirSync(dir),
+): string[] {
+	const entries = entriesOf(list);
+	return entries(projects)
+		.flatMap(entries)
+		.flatMap((project) =>
+			!within(cwd, project)
+				? [project]
+				: entries(project).flatMap((p) =>
+						p === join(project, "repo")
+							? []
+							: p === join(project, "worktrees")
+								? entries(p).filter((w) => !within(cwd, w))
+								: [p],
+					),
+		);
+}
+
+/**
+ * The machine's settings of every runtime the engine knows. A runtime keeps its own in the run's temp
+ * folder, and whatever the agent's runtime, it reads none of them: logins, keys and instructions.
+ */
+const RUNTIME_SETTINGS = [
+	"~/.claude",
+	"~/.config/opencode",
+	"~/.local/share/opencode",
+	// Codex's login and keys: no runtime of the engine, but a machine may have them.
+	"~/.codex",
+	// OpenCode's settings for the whole machine.
+	"/Library/Application Support/opencode",
+	"/etc/opencode",
+];
+
+/**
+ * The sandbox of an agent's whole process, for a runtime other than Claude Code: the runtime, its
+ * tools and its shell. It reads the machine but not its secrets, any runtime's settings, nor the
+ * other runs; writes its worktree, the run's temp folder (where the runtime's own state is) and what
+ * git writes for a detached worktree (worktreeGitWrites), never another run's HEAD or index nor
+ * origin's refs; and reaches the sites of `network`
+ * and its model's hosts. The engine's MCP bridge listens in the temp folder. On Linux it opens any
+ * Unix socket, and `sockets`, the machine's, are hidden from it.
+ */
+export function agentSandbox(sandbox: {
+	cwd: string;
+	temp: string;
+	network: Network;
+	modelHosts: string[];
+	engineSecrets: string[];
+	/** The other runs (otherRuns) and Claude Code sessions. */
+	hidden: string[];
+	git: string[];
+	refs: string[];
+	sockets?: string[];
+}): SandboxRuntimeConfig {
+	const sites = networkSites(sandbox.network);
+	return processSandbox({
+		...sandbox,
+		domains:
+			sites === "any" ? ["*"] : [...new Set([...sites, ...sandbox.modelHosts])],
+		allowWrite: [sandbox.cwd, sandbox.temp, ...sandbox.git],
+		denyWrite: sandbox.refs,
+	});
+}
+
+/**
+ * What the sandboxes of a runtime's whole process share: no secret, no runtime's settings, nothing
+ * `hidden`, the sites of `domains` and the bridge's socket in the temp folder.
+ */
+function processSandbox(sandbox: {
+	temp: string;
+	domains: string[];
+	engineSecrets: string[];
+	hidden: string[];
+	sockets?: string[];
+	allowWrite: string[];
+	denyWrite: string[];
+}): SandboxRuntimeConfig {
+	return {
+		network: {
+			allowedDomains: sandbox.domains,
+			deniedDomains: [],
+			allowLocalBinding: true,
+			allowUnixSockets: [sandbox.temp],
+			...(sandbox.sockets ? { allowAllUnixSockets: true } : {}),
+		},
+		filesystem: {
+			denyRead: [
+				...secretPaths(sandbox.engineSecrets),
+				...RUNTIME_SETTINGS,
+				...sandbox.hidden,
+				...(sandbox.sockets ?? []),
+			],
+			allowWrite: sandbox.allowWrite,
+			denyWrite: sandbox.denyWrite,
+		},
+	};
+}
+
+/** The folder of a project where each runtime keeps its chat's conversations. */
+export const CHAT_STATE = "chat-runtime";
+
+/** What a project's folder holds that its chat reads: its clone, its applied factory, its runs. */
+const CHAT_READS = ["repo", "factory", "runs"];
+
+/**
+ * What the chat of the project in `dir` never reads: the other projects whole, its project's other
+ * entries (worktrees, journals, caches), and the chat state of the other runtimes.
+ */
+export function hiddenFromChat(
+	dir: string,
+	state: string,
+	projects = join(home(), "projects"),
+	list = (folder: string): string[] => readdirSync(folder),
+): string[] {
+	const entries = entriesOf(list);
+	return entries(projects)
+		.flatMap(entries)
+		.flatMap((project) =>
+			project !== dir
+				? [project]
+				: entries(project).flatMap((p) =>
+						p === join(project, CHAT_STATE)
+							? entries(p).filter((other) => other !== state)
+							: CHAT_READS.some((name) => p === join(project, name))
+								? []
+								: [p],
+					),
+		);
+}
+
+/**
+ * The sandbox of a chat turn's whole process: it reads the project's clone, applied factory and
+ * runs, and the machine but its secrets, any runtime's settings and the rest of the engine's
+ * folder; it writes only its temp folder and the runtime's chat state; it reaches the model only.
+ */
+export function chatSandbox(sandbox: {
+	temp: string;
+	state: string;
+	modelHosts: string[];
+	engineSecrets: string[];
+	hidden: string[];
+	sockets?: string[];
+}): SandboxRuntimeConfig {
+	return processSandbox({
+		...sandbox,
+		domains: [...new Set(sandbox.modelHosts)],
+		allowWrite: [sandbox.temp, sandbox.state],
+		denyWrite: [],
+	});
+}
+
+/**
+ * Why the agent's sandbox cannot reach one of the model's hosts, or undefined. On Linux it has a
+ * network of its own: the machine's loopback is not its, and the sandbox's proxy, which reaches the
+ * machine's other addresses, never serves the loopback.
+ */
+export function loopbackModelHost(
+	hosts: string[],
+	platform: NodeJS.Platform = process.platform,
+): string | undefined {
+	if (platform !== "linux") return undefined;
+	const host = hosts.find((h) =>
+		/^(localhost|.+\.localhost|127(\.\d+){3}|::1|\[::1\])$/.test(h),
+	);
+	return host
+		? `the model's host ${host} is this machine's loopback, which the agent's sandbox cannot reach on Linux: serve the model on another address of the machine, or a host name`
+		: undefined;
 }

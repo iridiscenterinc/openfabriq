@@ -74,3 +74,27 @@ it("gives each schedule in words and its next run after now, in the factory's ti
 		?.automations.find((a) => a.name === "implement-ready-issues");
 	expect(event).not.toHaveProperty("schedules");
 });
+
+it("gives each agent the runtime and model it runs on, written or followed", () => {
+	const mixed = readFactoryFolder(
+		join(
+			import.meta.dirname,
+			"../../../../examples/28-mixed-models/openfabriq",
+		),
+	);
+	const factory = loadFactory(mixed).factory;
+	if (!factory) throw new Error("the example does not load");
+	const view = agentsView("acme/app", mixed, factory, new Date());
+	expect(view).toMatchObject({
+		runtime: "opencode",
+		model: "mistral/mistral-large-latest",
+	});
+	const where = Object.fromEntries(
+		view.agents.map((a) => [a.name, `${a.runtime} ${a.model}`]),
+	);
+	expect(where).toEqual({
+		triage: "opencode mistral/mistral-large-latest",
+		implementer: "claude-code sonnet",
+		reviewer: "opencode openai/gpt-5.3-codex",
+	});
+});

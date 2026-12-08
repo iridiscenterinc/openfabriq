@@ -56,6 +56,16 @@ export {
 	setupNetwork,
 	unlistedSites,
 } from "./factory/network.js";
+export {
+	agentModel,
+	agentRuntime,
+	factoryModel,
+	factoryRuntime,
+	followedPlace,
+	modelsOn,
+	providerOf,
+	runtimePlaces,
+} from "./factory/runtime.js";
 export { isScript, scriptOf } from "./factory/scripts.js";
 export type {
 	Agent,
@@ -121,6 +131,8 @@ export {
 	mentionsWord,
 	misfit,
 	RELAY_EVENTS,
+	RUNTIMES,
+	type Runtime,
 	SOURCE_NAMES,
 	type SourceKind,
 	type SubjectKind,
@@ -129,4 +141,4 @@ export {
 	TOOLS,
 	type Tool,
 } from "./vocabulary.js";
-export { sentenceList, unknownWord } from "./words.js";
+export { isOneOf, sentenceList, unknownWord } from "./words.js";

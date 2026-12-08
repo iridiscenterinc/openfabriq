@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { beforeEach, expect, it } from "vitest";
 import {
 	checkPrerequisites,
+	commandNeedsClaude,
 	GH_LOGIN,
 	missingPrerequisites,
 } from "../../src/commands/prerequisites.js";
@@ -99,6 +100,45 @@ it("stops the command until all is there, then does not check again", async () =
 	).toBe(undefined);
 });
 
+it("asks no Claude login when the operator's gateway has a key: Claude Code need only be installed", async () => {
+	const loggedOut = machine({ "claude auth status": "exit 1" });
+	expect(await missingPrerequisites(loggedOut, false, true, true)).toEqual([]);
+	expect(
+		await missingPrerequisites(
+			machine({ claude: "ENOENT" }),
+			false,
+			true,
+			true,
+		),
+	).toEqual([expect.stringContaining("Claude Code is not installed")]);
+});
+
+it("leaves Claude Code alone when no work runs on it, and checks it again the next time", async () => {
+	expect(
+		await missingPrerequisites(machine({ claude: "ENOENT" }), false, false),
+	).toEqual([]);
+	expect(
+		await checkPrerequisites({
+			...quiet,
+			run: machine({ claude: "ENOENT" }),
+			claude: () => false,
+		}),
+	).toBe(undefined);
+	expect(
+		existsSync(
+			join(process.env.OPENFABRIQ_HOME ?? "", "prerequisites-checked"),
+		),
+	).toBe(false);
+	// Not checked again for work off Claude Code, but checked for work on it.
+	const offline = machine({ gh: "ENOENT", claude: "ENOENT" });
+	expect(
+		await checkPrerequisites({ ...quiet, run: offline, claude: () => false }),
+	).toBe(undefined);
+	expect(
+		(await checkPrerequisites({ ...quiet, run: offline }))?.output,
+	).toContain("Claude Code is not installed");
+});
+
 it("offers gh auth login in a terminal, then checks again", async () => {
 	let loggedIn = false;
 	const asked: string[] = [];
@@ -127,4 +167,11 @@ it("does not offer gh auth login outside a terminal", async () => {
 		run: machine({ gh: "exit 1" }),
 	});
 	expect(result?.output).toContain(GH_LOGIN);
+});
+
+it("checks Claude Code at the first start of a machine, for the folder's factory it applies", () => {
+	// No factory applied yet on this machine: the folder's, on Claude Code, is the one start runs.
+	const sdlc = join(import.meta.dirname, "../../../../fixtures/valid/sdlc");
+	expect(commandNeedsClaude("start", sdlc)).toBe(true);
+	expect(commandNeedsClaude("start", tmpdir())).toBe(false);
 });

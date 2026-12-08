@@ -8,8 +8,8 @@ openfabriq is at **version 0.2.0**; 0.1.0 was its first public release.
 ## In 0.1.0
 
 - **The format**: `factory.yaml`, agents, automations, skills and scripts in an `openfabriq/` folder; `validate`, `plan` with the security changes first, and `apply`.
-- **`openfabriq init`**: Claude Code writes the folder with you, or copies one of the [templates](/templates/).
-- **The engine** on your computer, or in [Docker](/deployment/docker/) on a server, with a Claude subscription or an Anthropic API key.
+- **`openfabriq init`**: Claude Code or OpenCode writes the folder with you, or copies one of the [templates](/templates/).
+- **The engine** on your computer, or in [Docker](/deployment/docker/) on a server, with a Claude subscription, an Anthropic API key, or a provider's key for agents on OpenCode.
 - **Where work starts**: GitHub, and [Slack](/integrations/slack/), [Linear](/integrations/linear/), [Sentry](/integrations/sentry/) and [signed webhooks](/integrations/webhooks/) through a relay you deploy.
 - **The internal review**: [`reviewed_by`](/factory/automations/#reviewed-by) names an agent that reviews the change before the pull request exists, at most `review_rounds` times.
 - **The studio**: overview and costs, board, runs, agents, workflow, wiki and a chat that only reads.
@@ -18,20 +18,20 @@ openfabriq is at **version 0.2.0**; 0.1.0 was its first public release.
 - **[Your team's GitHub App](/deployment/docker/#the-github-app)** instead of a token, in trial: `openfabriq connect github` creates it, and the engine renews a token per repository by itself.
 - **The wiki**: a map of your code the engine keeps up to date, proposed as a pull request.
 - **Network rules**: agents and the engine's commands reach only the sites of [`network`](/factory/harness/#network), the package registries and GitHub by default.
+- **[Agent runtimes](/factory/runtimes/)**: run the agents, the wiki, learning and the chat with OpenCode and the model of any provider, or of a server of your own, besides Claude Code.
 
 ## Next
 
-Planned:
+Planned.
 
-- **[Codex](/factory/agents/#models)**: run the agents with OpenAI's Codex, so a team can use a ChatGPT plan.
 - **[Hooks](/factory/harness/#hooks)**: Claude Code's hooks, declared in the factory, to run one of its scripts at a given moment of an agent's work, such as formatting the code after each edit. They come from what you applied and show in `plan`.
 - **[Accounts outside GitHub](/deployment/docker/#sign-in-with-github)**: studio accounts, with an invitation list, for people who are not on GitHub. Everyone on your repositories already signs in with their own GitHub account.
 
 ## Later
 
-Directions we are considering, in no particular order:
+Directions we are considering, in no particular order.
 
-- **More agent runtimes and models**: other command-line agents besides Claude Code and Codex, with their own models.
+- **More agent runtimes**: other command-line agents besides Claude Code and OpenCode, such as Codex on a ChatGPT plan once the plan's login can stay out of the agent's reach, and providers that need more than a key (Amazon Bedrock, Google Vertex, Azure).
 - **GitLab**: factories for repositories hosted on GitLab, besides GitHub.
 - **Microsoft Teams**: start work and get the answers in Teams, as in Slack.
 - **Secrets bound to a site**: a real key that agents and commands never see. They get a stand-in, and the sandbox's proxy puts the real value into outgoing requests, to the sites you name only. Until then, `secrets` hold test values. See [Security](/reference/security/).

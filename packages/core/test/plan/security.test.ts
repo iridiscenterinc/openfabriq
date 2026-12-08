@@ -22,7 +22,31 @@ const agent = (name: string, header: string) => ({
 	[`agents/${name}/agent.md`]: `---\n${header}\n---\nWork.\n`,
 });
 
+/** The sdlc fixture on OpenCode: its agents' Claude models (opus) give way to the factory's. */
+const onOpencode = (model: string) =>
+	load({
+		...Object.fromEntries(
+			Object.entries(BASE).map(([path, text]) => [
+				path,
+				path.startsWith("agents/")
+					? (text as string).replace(/^model: opus\n/m, "")
+					: text,
+			]),
+		),
+		"factory.yaml": YAML.replace(
+			"model: sonnet",
+			`runtime: opencode\nmodel: ${model}`,
+		),
+	});
+
 type Lines = { security?: string[]; settings?: string[] };
+
+/** What the plan tells under the first line that moves work onto OpenCode. */
+const OPENCODE = [
+	"  on opencode, a run can spend past usd_per_run during one turn: OpenCode tells the cost when the turn ends",
+	"  on opencode, a model without a price, like an endpoint of your own, counts each run as its whole usd_per_run",
+	"  OpenCode keeps the provider's key in its process, within reach of the agent's shell: give it a key of its own, with a spending limit at the provider",
+];
 
 /**
  * One change to the factory, the lines the plan must show for it, and the lines for the
@@ -41,6 +65,80 @@ const cases: [
 		sdlcYaml((y) => y.replace("acme/task-app", "acme/app")),
 		{ security: ["~ repository: acme/task-app → acme/app"] },
 		{ security: ["~ repository: acme/app → acme/task-app"] },
+	],
+	[
+		"runtime",
+		sdlc(),
+		onOpencode("mistral/mistral-large-latest"),
+		{
+			security: [
+				"~ agents now run on opencode, model mistral/mistral-large-latest (was claude-code, model sonnet): their prompts and the code they read go to mistral",
+				...OPENCODE,
+			],
+			settings: ["~ model: sonnet → mistral/mistral-large-latest"],
+		},
+		{
+			security: [
+				"~ agents now run on claude-code, model sonnet (was opencode, model mistral/mistral-large-latest): their prompts and the code they read go to Anthropic",
+			],
+			settings: ["~ model: mistral/mistral-large-latest → sonnet"],
+		},
+	],
+	[
+		"same provider",
+		onOpencode("mistral/mistral-small-latest"),
+		onOpencode("mistral/mistral-large-latest"),
+		{
+			settings: [
+				"~ model: mistral/mistral-small-latest → mistral/mistral-large-latest",
+			],
+		},
+		{
+			settings: [
+				"~ model: mistral/mistral-large-latest → mistral/mistral-small-latest",
+			],
+		},
+	],
+	[
+		"provider changed",
+		onOpencode("mistral/mistral-large-latest"),
+		onOpencode("ollama/qwen3"),
+		{
+			security: [
+				"~ agents now run on opencode, model ollama/qwen3 (was opencode, model mistral/mistral-large-latest): their prompts and the code they read go to ollama",
+			],
+			settings: ["~ model: mistral/mistral-large-latest → ollama/qwen3"],
+		},
+		{
+			security: [
+				"~ agents now run on opencode, model mistral/mistral-large-latest (was opencode, model ollama/qwen3): their prompts and the code they read go to mistral",
+			],
+			settings: ["~ model: ollama/qwen3 → mistral/mistral-large-latest"],
+		},
+	],
+	[
+		"agent runtime",
+		sdlc(),
+		load({
+			...BASE,
+			"agents/triage/agent.md": (
+				BASE["agents/triage/agent.md"] as string
+			).replace(
+				"tools: [read]",
+				"tools: [read]\nruntime: opencode\nmodel: mistral/mistral-small-latest",
+			),
+		}),
+		{
+			security: [
+				"~ agent triage now runs on opencode, model mistral/mistral-small-latest (was claude-code, model sonnet): its prompts and the code it reads go to mistral",
+				...OPENCODE,
+			],
+		},
+		{
+			security: [
+				"~ agent triage now runs on claude-code, model sonnet (was opencode, model mistral/mistral-small-latest): its prompts and the code it reads go to Anthropic",
+			],
+		},
 	],
 	[
 		"limit",
@@ -754,4 +852,109 @@ describe("powers", () => {
 			"+ automation c now starts for anyone, not only maintainers",
 		]);
 	});
+});
+
+it("tells once what OpenCode changes, under the first line that puts work on it", () => {
+	const plan = planChanges(
+		undefined,
+		onOpencode("mistral/mistral-large-latest"),
+		[],
+		NO_FILES,
+	);
+	expect(plan.security.slice(0, 4)).toEqual([
+		"+ agents run on opencode, model mistral/mistral-large-latest: their prompts and the code they read go to mistral",
+		...OPENCODE,
+	]);
+	expect(plan.security.filter((l) => l.startsWith("  "))).toHaveLength(3);
+});
+
+it("tells where an agent's own model sends its work, even without a runtime of its own", () => {
+	const before = onOpencode("mistral/mistral-large-latest");
+	const after = load({
+		...Object.fromEntries(
+			Object.entries(BASE).map(([path, text]) => [
+				path,
+				path.startsWith("agents/")
+					? (text as string).replace(/^model: opus\n/m, "")
+					: text,
+			]),
+		),
+		"factory.yaml": YAML.replace(
+			"model: sonnet",
+			"runtime: opencode\nmodel: mistral/mistral-large-latest",
+		),
+		...agent(
+			"triage",
+			"description: Triage\ntools: [read]\nmodel: openai/gpt-4.1",
+		),
+	});
+	expect(planChanges(before, after, [], NO_FILES).security).toEqual([
+		"~ agent triage now runs on opencode, model openai/gpt-4.1 (was opencode, model mistral/mistral-large-latest): its prompts and the code it reads go to openai",
+	]);
+});
+
+it("tells where a reviewer that follows the agent it reviews sends the change", () => {
+	const implementer = (BASE["agents/implementer/agent.md"] as string).replace(
+		"model: opus",
+		"runtime: opencode\nmodel: mistral/mistral-large-latest",
+	);
+	const after = sdlc("", {
+		"agents/implementer/agent.md": implementer,
+		...agent(
+			"checker",
+			"description: Checks\ntools: [read]\nmodel: openai/gpt-4.1",
+		),
+		...automation(
+			"build",
+			"when:\n  issue.labeled: { labels: [build] }\nagent: implementer\nreviewed_by: checker\ncan: [create_pull_request]",
+		),
+	});
+	const { security } = planChanges(sdlc(), after, [], NO_FILES);
+	expect(security).toEqual(
+		expect.arrayContaining([
+			"~ agent checker, reviewing implementer, runs on opencode, model openai/gpt-4.1 (was claude-code, model sonnet): the change it reads goes to openai",
+		]),
+	);
+	// It never runs on the factory's runtime: no line of its own says it does.
+	expect(security).not.toContainEqual(
+		expect.stringContaining("+ agent checker runs"),
+	);
+});
+
+it("says nothing of a reviewer that followed, on the runtime the factory moves to", () => {
+	const files = {
+		"agents/implementer/agent.md": (
+			BASE["agents/implementer/agent.md"] as string
+		).replace(
+			"model: opus",
+			"runtime: opencode\nmodel: mistral/mistral-large-latest",
+		),
+		...agent(
+			"checker",
+			"description: Checks\ntools: [read]\nmodel: openai/gpt-4.1",
+		),
+		...automation(
+			"build",
+			"when:\n  issue.labeled: { labels: [build] }\nagent: implementer\nreviewed_by: checker\ncan: [create_pull_request]",
+		),
+	};
+	const after = load({
+		...Object.fromEntries(
+			Object.entries(BASE).map(([path, text]) => [
+				path,
+				path.startsWith("agents/")
+					? (text as string).replace(/^model: opus\n/m, "")
+					: text,
+			]),
+		),
+		"factory.yaml": YAML.replace(
+			"model: sonnet",
+			"runtime: opencode\nmodel: mistral/mistral-large-latest",
+		),
+		...files,
+	});
+	// It already ran on opencode with openai: the factory's move changes nothing for it.
+	expect(
+		planChanges(sdlc("", files), after, [], NO_FILES).security,
+	).not.toContainEqual(expect.stringContaining("agent checker"));
 });

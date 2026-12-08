@@ -8,7 +8,7 @@ import {
 	readSync,
 } from "node:fs";
 import { join } from "node:path";
-import type { SourceKind } from "@openfabriq/core";
+import type { Runtime, SourceKind } from "@openfabriq/core";
 import { jsonLines } from "../files.js";
 import type { Outcome } from "../run/outputs/review.js";
 import { listProjects, projectDir } from "./projects.js";
@@ -48,6 +48,10 @@ export interface RunRecord {
 	tokens?: { input: number; output: number };
 	turns?: number;
 	model?: string;
+	/** The runtime of its agent. */
+	runtime?: Runtime;
+	/** How the cost is known: absent, measured; "estimate", the runtime's own at the list price; "budget", unknown, counted as the whole usd_per_run. */
+	costBasis?: "estimate" | "budget";
 	outputs: Outcome[];
 	/** Names of the variables its setup and commands got, and the secrets missing on the machine; never a value. */
 	variables?: { env: string[]; secrets: string[]; missing: string[] };

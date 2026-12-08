@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { projectDir, recordRefusals, skillHash } from "@openfabriq/runner";
 import { expect, it } from "vitest";
 import { doctorCommand } from "../../src/commands/doctor.js";
@@ -235,4 +235,130 @@ it("says an imported skill edited since its import, out of date, up to date, or 
 	);
 	// Said, not a failure.
 	expect(result.code).toBe(0);
+});
+
+/** A factory whose agents run on opencode with `model`, and whose agent "lab-worker" uses an endpoint's. */
+function openCodeFactory(model: string) {
+	process.env.OPENFABRIQ_HOME = mkdtempSync(join(tmpdir(), "openfabriq-home-"));
+	const repo = mkdtempSync(join(tmpdir(), "openfabriq-doctor-"));
+	for (const agent of ["worker", "lab-worker"])
+		mkdirSync(join(repo, "openfabriq/agents", agent), { recursive: true });
+	mkdirSync(join(repo, "openfabriq/automations/go"), { recursive: true });
+	writeFileSync(
+		join(repo, "openfabriq/factory.yaml"),
+		`name: F\nrepository: acme/app\nmaintainers: [alice]\nruntime: opencode\nmodel: ${model}\n`,
+	);
+	writeFileSync(
+		join(repo, "openfabriq/agents/worker/agent.md"),
+		"---\ndescription: Works\ntools: [read]\n---\nWork.\n",
+	);
+	writeFileSync(
+		join(repo, "openfabriq/agents/lab-worker/agent.md"),
+		"---\ndescription: Works\ntools: [read]\nmodel: lab/qwen-coder\n---\nWork.\n",
+	);
+	writeFileSync(
+		join(repo, "openfabriq/automations/go/automation.md"),
+		"---\nwhen: issue.opened\nagent: worker\n---\nGo.\n",
+	);
+	return repo;
+}
+
+/** The machine of `machine`, with OpenCode at `version` (none: not installed). */
+const withOpenCode =
+	(programs: string[], version?: string) =>
+	async (command: string, args: string[]) => {
+		if (command === "opencode") {
+			if (!version) throw new Error("spawn opencode ENOENT");
+			return `${version}\n`;
+		}
+		return machine(programs)(command, args);
+	};
+
+it("for agents on opencode, checks OpenCode's version and that each model's provider is connected", async () => {
+	const repo = openCodeFactory("mistral/mistral-large-latest");
+	writeFileSync(
+		join(process.env.OPENFABRIQ_HOME as string, "secrets.json"),
+		JSON.stringify({ providers: { mistral: { api_key: "k" } } }),
+	);
+	const result = await doctorCommand(
+		repo,
+		withOpenCode(["rg"], "1.19.6"),
+		"darwin",
+	);
+	expect(result.code).toBe(1);
+	expect(result.output).toContain(
+		"✓ OpenCode 1.19.6, the version the engine was tried on",
+	);
+	expect(result.output).toContain(
+		"✓ mistral/mistral-large-latest: Mistral is connected",
+	);
+	expect(result.output).toContain(
+		'✗ lab/qwen-coder: model lab/qwen-coder names provider "lab", which OpenCode does not know',
+	);
+});
+
+it("asks nothing of Claude Code when no work of the factory runs on it", async () => {
+	const repo = openCodeFactory("mistral/mistral-large-latest");
+	const noClaude = async (command: string, args: string[]) => {
+		if (command === "claude") throw new Error("spawn claude ENOENT");
+		return withOpenCode(["rg"], "1.19.6")(command, args);
+	};
+	const { output } = await doctorCommand(repo, noClaude, "darwin");
+	expect(output).toContain(
+		"✓ The GitHub CLI and git are ready; no agent runs on Claude Code",
+	);
+	expect(output).not.toContain("Claude Code is not installed");
+});
+
+it("says when OpenCode is missing or another version", async () => {
+	// No ripgrep that OpenCode downloaded on this machine either.
+	process.env.XDG_CACHE_HOME = mkdtempSync(join(tmpdir(), "openfabriq-cache-"));
+	process.env.XDG_DATA_HOME = process.env.XDG_CACHE_HOME;
+	const repo = openCodeFactory("mistral/mistral-large-latest");
+	expect(
+		(await doctorCommand(repo, withOpenCode(["rg"]), "darwin")).output,
+	).toContain(
+		"✗ OpenCode is not installed, and agents run on it: npm install -g opencode-ai@1.19.6",
+	);
+	const other = await doctorCommand(repo, withOpenCode([], "1.20.0"), "darwin");
+	expect(other.output).toContain(
+		"! OpenCode 1.20.0: the engine was tried on 1.19.6, which npm install -g opencode-ai@1.19.6 installs",
+	);
+	expect(other.output).toContain(
+		"! ripgrep (rg) is not installed: OpenCode's grep, glob and skill tools need it",
+	);
+});
+
+it("checks OpenCode for one agent on it in a factory on Claude Code, and for its reviewer that follows it", async () => {
+	process.env.OPENFABRIQ_HOME = mkdtempSync(join(tmpdir(), "openfabriq-home-"));
+	const repo = mkdtempSync(join(tmpdir(), "openfabriq-doctor-"));
+	const files: Record<string, string> = {
+		"factory.yaml": "name: F\nrepository: acme/app\nmaintainers: [alice]\n",
+		"agents/worker/agent.md":
+			"---\ndescription: Works\ntools: [read]\nruntime: opencode\nmodel: mistral/mistral-large-latest\n---\nWork.\n",
+		"agents/checker/agent.md":
+			"---\ndescription: Checks\ntools: [read]\nmodel: openai/gpt-4.1\n---\nCheck.\n",
+		"automations/go/automation.md":
+			"---\nwhen:\n  issue.labeled: { labels: [go] }\nagent: worker\nreviewed_by: checker\ncan: [create_pull_request]\n---\nGo.\n",
+	};
+	for (const [path, text] of Object.entries(files)) {
+		mkdirSync(dirname(join(repo, "openfabriq", path)), { recursive: true });
+		writeFileSync(join(repo, "openfabriq", path), text);
+	}
+	writeFileSync(
+		join(process.env.OPENFABRIQ_HOME as string, "secrets.json"),
+		JSON.stringify({ providers: { mistral: { api_key: "k" } } }),
+	);
+	const result = await doctorCommand(
+		repo,
+		withOpenCode(["rg"], "1.19.6"),
+		"darwin",
+	);
+	expect(result.output).toContain(
+		"✓ OpenCode 1.19.6, the version the engine was tried on",
+	);
+	expect(result.output).toContain(
+		"✓ mistral/mistral-large-latest: Mistral is connected",
+	);
+	expect(result.output).toContain("✗ openai/gpt-4.1:");
 });

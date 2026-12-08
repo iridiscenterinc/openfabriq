@@ -22,6 +22,13 @@ import {
 import { importedSkillsProblems } from "./imported.js";
 import { readLearning } from "./learning.js";
 import {
+	agentRuntime,
+	factoryRuntime,
+	reviewerProblem,
+	runtimeProblems,
+	startedProblem,
+} from "./runtime.js";
+import {
 	AgentShape,
 	AutomationShape,
 	FactoryShape,
@@ -131,6 +138,14 @@ export function loadFactory(files: FactoryFiles): {
 	);
 	for (const [name, automation] of Object.entries(automations)) {
 		const reviewer = agents[automation.reviewedBy ?? ""];
+		const author = agents[automation.agent];
+		const unfit =
+			reviewer && author && reviewerProblem(reviewer, author, fields);
+		if (unfit)
+			errors.push({
+				file: layout.automationFiles.get(name) ?? name,
+				message: unfit,
+			});
 		if (reviewer?.tools.includes("edit"))
 			errors.push({
 				file: layout.automationFiles.get(name) ?? name,
@@ -143,6 +158,23 @@ export function loadFactory(files: FactoryFiles): {
 			...(a.reviewedBy ? [a.reviewedBy] : []),
 		]),
 	);
+	// What runs on the factory's runtime: each agent an automation starts, and each reviewer of an agent there.
+	const onFactory = new Set(
+		Object.values(automations).flatMap((a) => {
+			const reviewer = agents[a.reviewedBy ?? ""];
+			const author = agents[a.agent];
+			return reviewer &&
+				author &&
+				agentRuntime(reviewer, fields, author) === factoryRuntime(fields)
+				? [a.agent, reviewer.name]
+				: [a.agent];
+		}),
+	);
+	for (const [name, path] of agentFiles) {
+		const agent = agents[name];
+		const unfit = agent && onFactory.has(name) && startedProblem(agent, fields);
+		if (unfit) errors.push({ file: path, message: unfit });
+	}
 	for (const [name, path] of agentFiles)
 		if (!used.has(name))
 			warnings.push({ file: path, message: "no automation uses this agent" });
@@ -227,6 +259,10 @@ function readAgent(
 	const { tools, problems: toolProblems } = parseTools(fields.tools);
 	problems.push(
 		...toolProblems,
+		// An agent that writes neither follows the factory, whose own problems are said once.
+		...(fields.runtime !== undefined || fields.model !== undefined
+			? runtimeProblems(fields, factory)
+			: []),
 		...agentProblems(
 			{ tools, mcp: fields.mcp, network: fields.network, body },
 			factory,
@@ -238,6 +274,7 @@ function readAgent(
 		agent: {
 			name,
 			description: fields.description,
+			...(fields.runtime ? { runtime: agentRuntime(fields, factory) } : {}),
 			...(fields.model ? { model: fields.model } : {}),
 			tools,
 			instructions: body,

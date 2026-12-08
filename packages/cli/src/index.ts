@@ -13,14 +13,19 @@ import { deployCommand, githubRepository } from "./commands/deploy/coolify.js";
 import { doctorCommand } from "./commands/doctor.js";
 import { initCommand } from "./commands/init.js";
 import { mcpCommand } from "./commands/mcp.js";
-import { checkPrerequisites, ghLogin } from "./commands/prerequisites.js";
+import {
+	checkPrerequisites,
+	commandNeedsClaude,
+	ghLogin,
+	runsOnClaudeCode,
+} from "./commands/prerequisites.js";
 import { runCommand } from "./commands/run.js";
 import { secretCommand } from "./commands/secret.js";
 import { skillCommand } from "./commands/skill.js";
 import { startCommand } from "./commands/start/index.js";
 import { statusCommand } from "./commands/status.js";
 import { updateCommand } from "./commands/update.js";
-import { validateCommand } from "./commands/validate.js";
+import { checkFactoryFolder, validateCommand } from "./commands/validate.js";
 import { nodeTooOld } from "./node-version.js";
 import { PACKAGE_JSON } from "./paths.js";
 import { copyToClipboard, terminalAsk, terminalConfirm } from "./prompts.js";
@@ -30,9 +35,10 @@ import { canAsk, header, outcome, paintUsage, print, styled } from "./ui.js";
 const USAGE = `Usage: openfabriq <command> [folder]
 
 Commands:
-  init [folder] [--example name]
-                           set up openfabriq/ in a conversation with Claude Code,
-                           or copy an example without AI (see examples/: 01-quickstart, 02-sdlc…)
+  init [folder] [--example name] [--runtime claude-code|opencode]
+                           set up openfabriq/ in a conversation with Claude Code or OpenCode
+                           (the one installed, Claude Code first), or copy an example
+                           without AI (see examples/: 01-quickstart, 02-sdlc…)
   validate [folder]        check the openfabriq/ files
   doctor [folder]          say what this machine lacks to run the factory; installs nothing
   plan [folder]            show what apply would change, security first
@@ -59,9 +65,17 @@ Commands:
   connect slack|linear|sentry  connect a service through the relay: everything it sends waits
                            there, even while this machine sleeps
   connect webhook <name>   let the relay receive a webhook of factory.yaml; --remove to stop
+  connect provider <id>    the key of a model provider for runtime: opencode (openai,
+                           anthropic, mistral… as models.dev names them); --remove to stop
+  connect endpoint <name> --url u
+                           an OpenAI-compatible server (vLLM, Ollama) for runtime: opencode:
+                           its models are <name>/<model>; --remove to stop
+  connect claude-gateway --url u
+                           a gateway of yours in front of Claude Code's model (audit logs,
+                           budgets): runs on claude-code send their requests there; --remove to stop
   deploy coolify           run the engine on your Coolify, through its API: asks for Coolify's
-                           address and token and a Claude credential; uses the GitHub App
-                           of "connect github"
+                           address and token and a Claude credential, none for agents all
+                           on OpenCode; uses the GitHub App of "connect github"
   skill add <owner/repo> [--skill name] [--agent name | --area name]
                            copy a public skill into openfabriq/, declare it in factory.yaml's
                            skills and pin its commit in imported-skills.json
@@ -115,6 +129,7 @@ async function main(line: CommandLine): Promise<CommandResult> {
 			interactive: canAsk,
 			confirm: terminalConfirm,
 			ghLogin,
+			claude: () => commandNeedsClaude(command ?? "", dir, values.runtime),
 		});
 		if (missing) return missing;
 	}
@@ -126,7 +141,7 @@ async function main(line: CommandLine): Promise<CommandResult> {
 	};
 	switch (command) {
 		case "init":
-			return initCommand(dir, values.example);
+			return initCommand(dir, values.example, values.runtime);
 		case "validate":
 			return validateCommand(dir);
 		case "doctor":
@@ -172,6 +187,10 @@ async function main(line: CommandLine): Promise<CommandResult> {
 						// "deploy coolify" takes no folder: the repository is the current one.
 						await exec("git", ["remote", "get-url", "origin"]),
 					),
+				claudeNeeded: () => {
+					const checked = checkFactoryFolder(dir);
+					return checked.ok && runsOnClaudeCode(checked.factory);
+				},
 			});
 		case "skill":
 			// The current folder's factory, like deploy: the positionals are the skill's.

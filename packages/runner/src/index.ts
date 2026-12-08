@@ -1,14 +1,24 @@
+export * from "./agent/acp/run.js";
 export * from "./agent/claude.js";
-export { claudeLogin, credentialFreeEnv } from "./agent/env.js";
+export {
+	claudeLogin,
+	credentialFreeEnv,
+	gatewayProblem,
+} from "./agent/env.js";
 export { insideOnly } from "./agent/guard.js";
+export * from "./agent/opencode/config.js";
+export * from "./agent/opencode/opencode.js";
+export * from "./agent/opencode/providers.js";
 export * from "./agent/port.js";
 export type { Finding, Proposal } from "./agent/proposals.js";
+export { launcher } from "./agent/registry.js";
 export { repoSettings } from "./agent/repo-settings.js";
+export * from "./agent/tool-names.js";
 export * from "./chat/chat.js";
-export { type ChatEvent, toChatEvents } from "./chat/events.js";
+export type { ChatEvent } from "./chat/events.js";
 export * from "./chat/mcp.js";
 export { type ChatRecord, readChats } from "./chat/records.js";
-export { type ChatTool, chatTools, readTool } from "./chat/tools.js";
+export { chatTools, readTool } from "./chat/tools.js";
 export { condenseTranscript } from "./chat/transcript.js";
 export * from "./engine/engine.js";
 export * from "./engine/provenance.js";
@@ -77,6 +87,7 @@ export * from "./state/projects.js";
 export * from "./state/refusals.js";
 export * from "./state/run-journal.js";
 export * from "./state/secrets.js";
+export * from "./urls.js";
 export * from "./workspace/diff.js";
 export * from "./workspace/git.js";
 export { cloneGit, parseHeads } from "./workspace/hardened-git.js";

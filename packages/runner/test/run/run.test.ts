@@ -1,7 +1,9 @@
 import {
 	cpSync,
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	writeFileSync,
 } from "node:fs";
@@ -13,12 +15,15 @@ import {
 	type Network,
 	WORKING_LABEL,
 	withLearning,
+	withWiki,
 } from "@openfabriq/core";
 import { beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { acpAgent } from "../../src/agent/acp/run.js";
 import { claudeTools, queryOptions } from "../../src/agent/claude.js";
-import type { AgentLauncher } from "../../src/agent/port.js";
+import type { AgentLauncher, AgentRun } from "../../src/agent/port.js";
 import type { Proposal, Verdict } from "../../src/agent/proposals.js";
+import { launcher } from "../../src/agent/registry.js";
 import { rememberMerge } from "../../src/engine/cursors.js";
 import type { QueuedRun } from "../../src/engine/queue.js";
 import type { GitHub, Review } from "../../src/github/github.js";
@@ -38,7 +43,10 @@ import {
 	untrustedPushTo,
 } from "../../src/state/journal.js";
 import { diskJournal } from "../../src/state/run-journal.js";
-import type { Workspace } from "../../src/workspace/workspace.js";
+import {
+	workspace as diskWorkspace,
+	type Workspace,
+} from "../../src/workspace/workspace.js";
 import { type ServedTool, servedTools, stopHook } from "../agent/served.js";
 
 type Registered = Record<string, ServedTool>;
@@ -242,6 +250,60 @@ const deps = (launch: AgentLauncher): RunDeps => ({
 	identity: { name: "Test", email: "test@example.com" },
 	journal: diskJournal,
 	log: (line) => logged.push(line),
+});
+
+const FAKE_ACP = join(import.meta.dirname, "../agent/acp/fake-agent.mjs");
+
+/** The factory with its agents on opencode: the engine's own follow it, as its agents do. */
+const onAcp = (f: Factory): Factory => ({
+	...f,
+	runtime: "opencode",
+	model: "mistral/mistral-large-latest",
+});
+
+/** What an ACP launch was given: its runtime, and the skills its agent sees. */
+interface AcpLaunch {
+	runtime: string;
+	skills: string[];
+}
+
+/**
+ * The engine's registry with the opencode runtime played by the fake ACP agent, through the real ACP
+ * launcher and MCP bridge: `turns` gives each launch the turns its agent plays.
+ */
+function acpLaunch(
+	turns: (run: AgentRun) => unknown[][],
+	seen: AcpLaunch[] = [],
+): AgentLauncher {
+	return launcher([
+		{
+			id: "opencode",
+			launch: acpAgent(
+				(r) => {
+					const skills = r.skills ? join(r.skills, "skills") : undefined;
+					seen.push({
+						runtime: r.runtime,
+						skills: skills && existsSync(skills) ? readdirSync(skills) : [],
+					});
+					return {
+						command: process.execPath,
+						args: [FAKE_ACP],
+						cwd: tmpdir(),
+						env: {
+							PATH: process.env.PATH ?? "",
+							FAKE_ACP: JSON.stringify({ turns: turns(r) }),
+						},
+					};
+				},
+				{ sandbox: false },
+			),
+		},
+	]);
+}
+
+/** One step of the fake agent: a call to one of the engine's tools, through the bridge. */
+const calls = (name: string, args: Record<string, unknown>) => ({
+	mcp: { name, arguments: args },
 });
 
 beforeEach(() => {
@@ -594,7 +656,7 @@ it("says on GitHub what wrote it: openfabriq, the agent, the automation and the 
 		"automation [implement-ready-issues](https://github.com/acme/task-app/blob/main/openfabriq/automations/implement-ready-issues/automation.md) · run `run-implement-ready-issues`";
 	await opened("failed");
 	expect(lastPullBody).toBe(
-		`Closes #4\n\n---\n<sub>${by} agent \`implementer\` · ${automation}</sub>\n\n<!-- openfabriq run=run-implement-ready-issues -->`,
+		`Closes #4\n\n---\n<sub>${by} agent \`implementer\` on \`opus\` · ${automation}</sub>\n\n<!-- openfabriq run=run-implement-ready-issues -->`,
 	);
 	// The hand-off is the engine's own words: no agent wrote them.
 	expect(lastComment).toContain(`\n\n---\n<sub>${by} ${automation}</sub>`);
@@ -1497,34 +1559,6 @@ it("tells the agent the sites it reaches, and to name in its report a site it la
 	);
 	expect(prompt("any")).not.toContain("## Network");
 	expect(prompt(undefined)).not.toContain("## Network");
-});
-
-it("tells an agent with a shell which commands Claude Code refuses without asking, and that the shell still works", async () => {
-	const { buildPrompt } = await import("../../src/run/prompt.js");
-	const automation = factory.automations["triage-issues"];
-	if (!automation) throw new Error("missing automation");
-	const prompt = (shell: boolean) =>
-		buildPrompt({
-			automation,
-			run: run("triage-issues", {
-				key: "k",
-				event: "issue.opened",
-				number: 4,
-				isPullRequest: false,
-				actor: "x",
-				at: "",
-			}),
-			repository: REPO,
-			ref: "main",
-			actions: [],
-			data: {},
-			shell,
-		});
-	expect(prompt(true)).toContain("## Shell");
-	expect(prompt(true)).toContain("It refuses any `cd`, `sed -i`");
-	expect(prompt(true)).toContain("never through a variable such as `$TMPDIR`");
-	expect(prompt(true)).toContain("rewrite it: your shell still works");
-	expect(prompt(false)).not.toContain("## Shell");
 });
 
 it("caps the comments and issues one run may write", async () => {
@@ -2946,6 +2980,43 @@ describe("the internal review (reviewed_by)", () => {
 		]);
 	});
 
+	it("runs the author and the reviewer on the factory's ACP runtime: the verdict comes through the engine's tool", async () => {
+		const seen: AcpLaunch[] = [];
+		const launch = acpLaunch(
+			(r) =>
+				r.outputs.review
+					? [
+							[
+								calls("submit_review", {
+									verdict: "approved",
+									risk: "low",
+									summary: "One counter.",
+								}),
+							],
+						]
+					: [
+							[
+								calls("create_pull_request", {
+									title: "Add a counter",
+									body: "Counter.",
+								}),
+							],
+						],
+			seen,
+		);
+		const record = await executeRun(
+			run("implement-ready-issues", READY),
+			onAcp(reviewed()),
+			deps(launch),
+			"main",
+		);
+		expect(record.status, record.reason).toBe("succeeded");
+		expect(seen.map((l) => l.runtime)).toEqual(["opencode", "opencode"]);
+		expect(lastPullBody).toContain(
+			"Reviewed before opening by reviewer: approved after 1 round, risk low. One counter.",
+		);
+	});
+
 	it("sends needs changes back to the implementer, then opens the pull request it proposed last", async () => {
 		const { launch, seen } = implementerAndReviewer([
 			verdict("needs_changes", "The counter is off by one.", [DEFECT]),
@@ -3407,6 +3478,39 @@ describe("a learning run", () => {
 		});
 	});
 
+	it("opens the improvement on the factory's ACP runtime, through the engine's tool", async () => {
+		waiting();
+		const md = "---\ndescription: Codes\n---\nCode.\n";
+		touched = ["openfabriq/agents/coder/agent.md"];
+		versions = { start: md, head: `${md}Run the tests.\n` };
+		const seen: AcpLaunch[] = [];
+		const record = await executeRun(
+			learningRun,
+			onAcp(on()),
+			{
+				...opening([]),
+				launch: acpLaunch(
+					() => [
+						[
+							calls("create_pull_request", {
+								title: "learning: tests",
+								body: "Adds a line.",
+							}),
+						],
+					],
+					seen,
+				),
+				workspace: { ...workspace, plugin: diskWorkspace.plugin },
+			},
+			"main",
+		);
+		expect(record.status, record.reason).toBe("succeeded");
+		expect(seen).toEqual([
+			{ runtime: "opencode", skills: expect.arrayContaining(["learning"]) },
+		]);
+		expect(lastPullBody).toContain("### Lesson L1");
+	});
+
 	it("refuses an improvement that changes an agent's front matter or another file", async () => {
 		waiting();
 		touched = ["openfabriq/agents/coder/agent.md"];
@@ -3421,4 +3525,51 @@ describe("a learning run", () => {
 		);
 		expect(readLessons(REPO)[0]?.status).toBe("candidate");
 	});
+});
+
+it("generates the wiki on the factory's ACP runtime, with the engine's wiki skill", async () => {
+	touched = ["docs/wiki/index.md"];
+	const seen: AcpLaunch[] = [];
+	const record = await executeRun(
+		{
+			id: "run-wiki",
+			repository: REPO,
+			automation: "wiki",
+			repoWide: true,
+			event: {
+				key: "manual:1",
+				event: "default_branch.updated",
+				isPullRequest: false,
+				actor: "ada",
+				at: "",
+			},
+		},
+		withWiki(
+			onAcp({ ...factory, wiki: { folder: "docs/wiki", refresh: "manual" } }),
+		),
+		{
+			...deps(
+				acpLaunch(
+					() => [
+						[
+							calls("create_pull_request", {
+								title: "wiki: the map",
+								body: "The map of the code.",
+							}),
+						],
+					],
+					seen,
+				),
+			),
+			workspace: { ...workspace, plugin: diskWorkspace.plugin },
+		},
+		"main",
+	);
+	expect(record.status, record.reason).toBe("succeeded");
+	expect(seen).toEqual([
+		{ runtime: "opencode", skills: expect.arrayContaining(["wiki"]) },
+	]);
+	expect(writes).toContainEqual(
+		expect.stringMatching(/^pull request .* → main: wiki: the map$/),
+	);
 });

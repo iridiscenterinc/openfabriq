@@ -28,6 +28,8 @@ export const toThreadMessage = (m: ChatMessage): ThreadMessageLike => {
 					: { type: "complete", reason: "stop" },
 		metadata: {
 			custom: {
+				...(turn.runtime ? { runtime: turn.runtime } : {}),
+				...(turn.model ? { model: turn.model } : {}),
 				...(turn.costUsd !== undefined ? { costUsd: turn.costUsd } : {}),
 				...(turn.durationMs !== undefined
 					? { durationMs: turn.durationMs }

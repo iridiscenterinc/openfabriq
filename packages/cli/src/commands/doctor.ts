@@ -1,7 +1,9 @@
 import { join } from "node:path";
 import {
+	type Factory,
 	IMPORTED_SKILLS,
 	machineNeeds,
+	modelsOn,
 	readImportedSkills,
 	sentenceList,
 	skillPlace,
@@ -12,13 +14,18 @@ import {
 	exec,
 	type GitHubApp,
 	githubApp,
+	modelProvider,
+	OPENCODE_VERSION,
+	openCodeRipgrep,
+	PROVIDERS,
+	readSecrets,
 	recentRefusals,
 	skillFiles,
 	skillHash,
 } from "@openfabriq/runner";
 import type { CommandResult } from "../result.js";
 import { secretWarnings } from "../secret-warnings.js";
-import { missingPrerequisites } from "./prerequisites.js";
+import { missingPrerequisites, runsOnClaudeCode } from "./prerequisites.js";
 import { checkFactoryFolder } from "./validate.js";
 
 // What this machine lacks for the factory: read only, it installs and runs nothing of the factory.
@@ -40,8 +47,11 @@ export async function doctorCommand(
 			() => true,
 			() => false,
 		);
+	const checked = checkFactoryFolder(dir);
+	// Claude Code is checked unless the factory, read, runs nothing on it.
+	const claude = runsOnClaudeCode(checked.ok ? checked.factory : undefined);
 	// Sentences, each with the command that fixes it.
-	const lacking = await missingPrerequisites(run, app !== undefined);
+	const lacking = await missingPrerequisites(run, app !== undefined, claude);
 	if (platform === "linux") {
 		const absent = [];
 		for (const [program, apt] of Object.entries(LINUX_SANDBOX))
@@ -53,10 +63,13 @@ export async function doctorCommand(
 	}
 	const lines = lacking.length
 		? lacking.map((line) => `✗ ${line}`)
-		: ["✓ Claude Code, the GitHub CLI and git are ready"];
+		: [
+				claude
+					? "✓ Claude Code, the GitHub CLI and git are ready"
+					: "✓ The GitHub CLI and git are ready; no agent runs on Claude Code",
+			];
 
 	const notInstalled: string[] = [];
-	const checked = checkFactoryFolder(dir);
 	if (!checked.ok) lines.push("", checked.result.output);
 	else {
 		const { folder, factory, files } = checked;
@@ -64,6 +77,10 @@ export async function doctorCommand(
 			const line = await appLine(app, factory.repository);
 			if (line.startsWith("✗")) lacking.push(line);
 			lines.push(line);
+		}
+		for (const line of await openCodeLines(factory, run, found)) {
+			lines.push(line);
+			if (line.startsWith("✗")) lacking.push(line);
 		}
 		const needs = machineNeeds(factory, files);
 		const there: string[] = [];
@@ -198,6 +215,45 @@ async function importedSkillLines(
 				`! ${key}: could not ask ${source} for a newer version (${errorText(error).split("\n")[0]})`,
 			);
 		}
+	}
+	return lines;
+}
+
+/**
+ * For the agents that run on opencode: OpenCode at the version the engine was tried on, ripgrep for
+ * its grep, glob and skill tools (or the one it downloaded), and each of their models' provider connected on this machine.
+ */
+async function openCodeLines(
+	factory: Factory,
+	run: typeof exec,
+	found: (program: string) => Promise<boolean>,
+): Promise<string[]> {
+	const models = modelsOn(factory, "opencode");
+	if (!models.length) return [];
+	const install = `npm install -g opencode-ai@${OPENCODE_VERSION}`;
+	const version = await run("opencode", ["--version"]).then(
+		(out) => out.trim(),
+		() => undefined,
+	);
+	const lines = [
+		version === undefined
+			? `✗ OpenCode is not installed, and agents run on it: ${install}`
+			: version === OPENCODE_VERSION
+				? `✓ OpenCode ${version}, the version the engine was tried on`
+				: `! OpenCode ${version}: the engine was tried on ${OPENCODE_VERSION}, which ${install} installs`,
+	];
+	if (!(await found("rg")) && !openCodeRipgrep())
+		lines.push(
+			"! ripgrep (rg) is not installed: OpenCode's grep, glob and skill tools need it",
+		);
+	const connections = readSecrets();
+	for (const model of models.sort()) {
+		const provider = modelProvider(model, connections);
+		lines.push(
+			"problem" in provider
+				? `✗ ${model}: ${provider.problem}`
+				: `✓ ${model}: ${provider.priced ? PROVIDERS[provider.id]?.name : `the endpoint ${provider.id}`} is connected`,
+		);
 	}
 	return lines;
 }
