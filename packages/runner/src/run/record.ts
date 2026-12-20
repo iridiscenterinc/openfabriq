@@ -47,7 +47,10 @@ export function baseRecord(
 		...(run.number !== undefined ? { number: run.number } : {}),
 		isPullRequest: run.event.isPullRequest,
 		...(isManual(run.event)
-			? { manual: run.event.actor }
+			? {
+					manual: run.event.actor,
+					...(run.event.via ? { via: run.event.via } : {}),
+				}
 			: run.event.event === "schedule"
 				? { scheduledFor: run.event.at }
 				: {}),
